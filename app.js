@@ -114,8 +114,8 @@ const ECRANS = {
     const l = (a, n, v) => `<div class="item"><button class="ouvrir" data-a="${a}"><span class="pousse">${n}</span><span class="doux">${h(v)}</span>${icone("suite")}</button></div>`;
     return `<div class="ligne"><button class="rond" style="margin-left:-10px" data-a="aller" data-vers="accueil" aria-label="Retour à l’accueil">${icone("retour")}</button><h1 tabindex="-1">Réglages</h1></div>
     <div style="margin-top:10px">${l("depart", "Date de départ", r.depart ? jour(r.depart) : "À choisir")}${l("total", "Budget total", r.budget == null ? "À fixer" : argent(r.budget))}${l("prenoms", "Prénoms", `${r.personnes.a}, ${r.personnes.b}`)}</div>
-    <h2>Partager entre vos deux téléphones</h2><p class="doux">Envoie ta liste, puis importe-la sur l’autre téléphone. Les deux listes sont réunies et la modification la plus récente est gardée. Le fichier contient toutes tes données : envoie-le seulement à une personne de confiance.</p>
-    <div class="actions"><button class="b plein" data-a="envoyer">Envoyer ma liste</button><button class="b" data-a="importer">Importer</button></div>
+    <h2>Partager entre vos deux téléphones</h2><p class="doux">Envoie ta liste ou copie-la dans un message, puis importe-la sur l’autre téléphone. Les deux listes sont réunies et la modification la plus récente est gardée. Elle contient toutes tes données : envoie-la seulement à une personne de confiance.</p>
+    <div class="actions"><button class="b plein" data-a="envoyer">Envoyer ma liste</button><button class="b" data-a="copier">Copier ma liste</button></div><button class="b large" data-a="importer" style="margin-top:10px">Importer une liste</button>
     ${installe ? "" : `<h2>Installer sur l’écran d’accueil</h2>${invite ? '<button class="b large" data-a="installer" style="margin-top:8px">Installer l’application</button>' : ios
       ? '<ol class="etapes"><li>Ouvre cette page dans Safari.</li><li>Appuie sur le bouton Partager.</li><li>Choisis « Sur l’écran d’accueil ».</li></ol>'
       : '<ol class="etapes"><li>Ouvre cette page dans Chrome.</li><li>Appuie sur le menu à trois points.</li><li>Choisis « Installer l’application » ou « Ajouter à l’écran d’accueil ».</li></ol>'}`}
@@ -247,13 +247,49 @@ const FEUILLES = {
     feuille("Prénoms", champ("a", "Première personne", p.a, 'maxlength="30"') + champ("b", "Deuxième personne", p.b, 'maxlength="30"'),
       (f) => { if (!val(f.a) || !val(f.b)) return "Écris les deux prénoms."; regler({ personnes: { a: val(f.a), b: val(f.b) } }); });
   },
+  importer() {
+    feuille("Importer une liste", `<label class="champ">Colle ta liste ici<textarea name="t" style="min-height:170px" placeholder="Courses&#10;- Adaptateurs&#10;- Moustiquaire" autocapitalize="off" spellcheck="false"></textarea></label>
+      <p class="doux" id="apercu" role="status" style="margin-top:8px">Une sauvegarde Cap Abidjan ou une simple liste de texte.</p>
+      <div class="actions"><button type="button" class="b" data-i="coller">Coller</button><button type="button" class="b" data-i="fichier">Choisir un fichier</button></div>`,
+      (f) => { if (!val(f.t)) return "Colle d’abord une liste, ou choisis un fichier."; try { dire(importerTexte(f.t.value)); } catch (x) { return x.message; } }, { bouton: "Importer" });
+    const z = $("#feuille textarea"), voir = () => { $("#apercu").textContent = apercu(z.value); $("#feuille .erreur").textContent = ""; };
+    z.addEventListener("input", voir);
+    $("[data-i=fichier]").onclick = () => { $("#feuille").close(); $("#fichier").click(); };
+    $("[data-i=coller]").onclick = async () => {
+      try { z.value = await navigator.clipboard.readText(); voir(); }
+      catch { $("#feuille .erreur").textContent = "Collage automatique bloqué. Appuie longuement dans le champ, puis choisis « Coller »."; z.focus(); }
+    };
+  },
   effacer() {
     feuille("Tout effacer ?", "<p>Tâches, rendez-vous et budget seront supprimés de ce téléphone, sans retour possible. Envoie-toi d’abord ta liste si tu veux en garder une copie.</p>",
       () => { try { localStorage.removeItem(CLE); localStorage.removeItem(CLE + "-illisible"); } catch { return "Suppression impossible sur ce téléphone."; } d = null; }, { bouton: "Tout effacer" });
   },
 };
 
-/* ---------- Fichiers ---------- */
+/* ---------- Import et export ---------- */
+function apercu(t) {
+  if (!t.trim()) return "Une sauvegarde Cap Abidjan ou une simple liste de texte.";
+  if (L.estSauvegarde(t)) return "Sauvegarde Cap Abidjan reconnue.";
+  const l = L.lireListe(t, (d ?? L.donneesVides()).reglages.personnes), c = l.categories.length;
+  return l.total ? `${l.total} tâche${s(l.total)} reconnue${s(l.total)} dans ${c} catégorie${s(c)}.` : "Aucune tâche reconnue pour l’instant.";
+}
+// Accepte une sauvegarde ou une liste en texte libre, et renvoie le message à afficher.
+function importerTexte(t) {
+  if (t.length > 5e6) throw new Error("Cette liste est trop longue pour être importée.");
+  if (L.estSauvegarde(t)) {
+    const extrait = L.extraireSauvegarde(t);
+    try { JSON.parse(extrait); } catch { throw new Error("Cette sauvegarde est incomplète ou abîmée. Copie-la de nouveau en entier."); }
+    const recu = L.lireSauvegarde(extrait);
+    d = d ? L.fusionner(d, recu) : recu;
+    return "Liste importée.";
+  }
+  if (/^\s*[{[]\s*["{]/.test(t)) throw new Error("Cette sauvegarde est incomplète ou abîmée. Copie-la de nouveau en entier.");
+  const base = d ?? L.donneesVides(), l = L.lireListe(t, base.reglages.personnes);
+  if (!l.total) throw new Error("Aucune tâche trouvée. Écris une tâche par ligne.");
+  const b = L.ajouterListe(base, l);
+  d = base;
+  return `${b.ajoutees} tâche${s(b.ajoutees)} ajoutée${s(b.ajoutees)}${b.presentes ? `, ${b.presentes} déjà présente${s(b.presentes)}` : ""}.`;
+}
 async function donner(contenu, nom, type) {
   const f = new File([contenu], nom, { type });
   if (navigator.canShare?.({ files: [f] }) && matchMedia("(pointer: coarse)").matches) {
@@ -270,11 +306,12 @@ $("#fichier").onchange = async (e) => {
   if (!f) return;
   try {
     if (f.size > 5e6) throw new Error("Ce fichier est trop lourd pour être une sauvegarde.");
-    const recu = L.lireSauvegarde(await f.text());
-    d = d ? L.fusionner(d, recu) : recu;
-    if (enregistrer()) dire("Liste importée.");
+    if (/^(image|video|audio)\//.test(f.type) || f.type === "application/pdf") throw new Error("Ce fichier n’est pas du texte. Colle plutôt ta liste.");
+    const m = importerTexte(await f.text());
+    $("#feuille").close();
+    if (enregistrer()) dire(m);
     dessiner();
-  } catch (x) { dire(x.message); }
+  } catch (x) { const z = $("#feuille[open] .erreur"); if (z) z.textContent = x.message; else dire(x.message); }
 };
 
 /* ---------- Actions ---------- */
@@ -289,7 +326,8 @@ const ACTIONS = {
   qui: (b) => { qui = b.dataset.v; dessiner(); }, urgents: () => { urgents = !urgents; dessiner(); },
   devise: () => { devise = devise === "XOF" ? "EUR" : "XOF"; try { localStorage.setItem(CLE_DEVISE, devise); } catch { /* simple préférence */ } dessiner(); },
   envoyer: () => donner(JSON.stringify(d), `cap-abidjan-${L.aujourdhui()}.txt`, "text/plain"),
-  importer: () => $("#fichier").click(),
+  copier: async () => { try { await navigator.clipboard.writeText(JSON.stringify(d)); dire("Liste copiée. Colle-la dans un message."); } catch { dire("Copie bloquée par le téléphone. Utilise « Envoyer ma liste »."); } },
+  importer: () => FEUILLES.importer(),
   vide: () => { d = L.donneesVides(); sauver(); },
   installer: async () => { const i = invite; invite = null; await i?.prompt(); dessiner(); },
 };

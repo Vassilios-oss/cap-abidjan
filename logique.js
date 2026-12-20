@@ -155,3 +155,72 @@ export function fichierIcs({ id, nom, date, heure, lieu }, maintenant = new Date
     "BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${ics(nom)}`, "TRIGGER:-P1D", "END:VALARM",
     "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
 }
+
+/* ---------- Liste collée en texte libre ---------- */
+const PUCE = /^\s*(?:[*\-–•·▪◦‣]\s+|\d{1,3}[.)]\s+)/u, CASE = /^\s*(?:\[\s*([xX✓✔]?)\s*\]|(☐|⬜|◻)|(☑|☒|✅|✔))\uFE0F?\s*/u;
+const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]/gu;
+const ICONES = { "🏥": "sante", "🐱": "chat", "🐶": "chat", "📄": "document", "🚢": "bateau", "📦": "bateau", "🚗": "voiture", "🪪": "batiment", "🏛": "batiment", "🌍": "globe", "✈": "globe", "💳": "carte", "💰": "carte", "💻": "ordinateur" };
+const net = (s) => s.replace(/\*\*|__/g, "").replace(EMOJI, "").replace(/\s+/g, " ").trim();
+const cle = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const PREFIXE = /^(\p{Lu}[\p{L}'’-]{1,29}|Tous les deux)\s+[—–-]\s+(?=\S)/u;
+
+export const estSauvegarde = (s) => /"app"\s*:\s*"cap-abidjan"/.test(s);
+// Un message peut entourer la sauvegarde de texte : on garde ce qui est entre les accolades.
+export const extraireSauvegarde = (s) => s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1);
+
+export function lireListe(brut, personnes) {
+  const lignes = String(brut).split(/\r?\n/), avecPuces = lignes.some((l) => PUCE.test(l) || CASE.test(l));
+  const categories = [];
+  let c = null;
+  const ouvrir = (l) => {
+    const symbole = Object.keys(ICONES).find((e) => l.includes(e));
+    c = { nom: net(l.replace(/^\s*#+\s*/, "").replace(/\s*:\s*$/, "")).slice(0, 80), icone: ICONES[symbole] ?? "liste", note: "", taches: [] };
+    if (c.nom) categories.push(c); else c = null;
+  };
+  for (const l of lignes) {
+    if (!l.trim()) continue;
+    const apres = l.replace(PUCE, ""), k = apres.match(CASE);
+    const tache = avecPuces ? apres !== l || k : !/^\s*#|:\s*$/.test(l);
+    if (!tache) {
+      // Une ligne de texte juste sous un titre devient la note de la catégorie.
+      if (c && !c.taches.length && !/^\s*#/.test(l)) c.note = `${c.note} ${net(l)}`.trim().slice(0, 500);
+      else ouvrir(l);
+      continue;
+    }
+    let texteLigne = k ? apres.slice(k[0].length) : apres;
+    const urgent = /⚡|🔥|❗|‼/u.test(texteLigne);
+    texteLigne = net(texteLigne);
+    if (!texteLigne) continue;
+    if (!c) { c = { nom: "À classer", icone: "liste", note: "", taches: [] }; categories.push(c); }
+    const p = texteLigne.match(PREFIXE);
+    c.taches.push({ qui: p?.[1] ?? null, brut: texteLigne, reste: p ? texteLigne.slice(p[0].length) : texteLigne, urgent, fait: !!(k && (k[1] || k[3])) });
+  }
+  const pleines = categories.filter((x) => x.taches.length);
+  // Prénoms encore par défaut : on adopte ceux de la liste, s’il y en a un ou deux.
+  const vus = [...new Set(pleines.flatMap((x) => x.taches).map((t) => t.qui).filter((q) => q && q !== "Tous les deux"))];
+  const defaut = personnes.a === "Moi" && personnes.b === "Partenaire";
+  const noms = defaut && vus.length === 2 ? { a: vus[0], b: vus[1] } : defaut && vus.length === 1 ? { a: vus[0], b: personnes.b } : personnes;
+  for (const t of pleines.flatMap((x) => x.taches)) {
+    const q = t.qui === "Tous les deux" ? "2" : ["a", "b"].find((x) => t.qui && cle(noms[x]) === cle(t.qui));
+    Object.assign(t, { qui: q ?? "2", nom: (q ? t.reste[0].toUpperCase() + t.reste.slice(1) : t.brut).slice(0, 200) });
+    delete t.brut; delete t.reste;
+  }
+  return { categories: pleines, personnes: noms, total: pleines.reduce((s, x) => s + x.taches.length, 0) };
+}
+
+// Ajoute la liste lue aux données. Une tâche déjà présente n’est pas doublée, mais peut être cochée.
+export function ajouterListe(donnees, liste, maintenant = Date.now()) {
+  const bilan = { ajoutees: 0, presentes: 0 };
+  if (liste.personnes !== donnees.reglages.personnes) Object.assign(donnees.reglages, { personnes: liste.personnes, maj: maintenant });
+  for (const l of liste.categories) {
+    let cat = actifs(donnees.categories).find((x) => cle(x.nom) === cle(l.nom));
+    if (!cat) { cat = { id: nouvelId(), nom: l.nom, icone: l.icone, note: l.note, maj: maintenant }; donnees.categories.push(cat); }
+    for (const t of l.taches) {
+      const deja = actifs(donnees.taches).find((x) => x.cat === cat.id && x.qui === t.qui && cle(x.nom) === cle(t.nom));
+      if (deja) { bilan.presentes++; if (t.fait && !deja.fait) Object.assign(deja, { fait: true, maj: maintenant }); continue; }
+      donnees.taches.push({ id: nouvelId(), cat: cat.id, nom: t.nom, note: "", qui: t.qui, urgent: t.urgent, fait: t.fait, date: null, ecart: null, rang: null, rdv: false, maj: maintenant });
+      bilan.ajoutees++;
+    }
+  }
+  return bilan;
+}
